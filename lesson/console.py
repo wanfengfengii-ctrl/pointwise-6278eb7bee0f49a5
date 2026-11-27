@@ -6,10 +6,13 @@ from issue.delivery import deliver_grant
 from issue.grants import issue_page, read_grant
 from issue.replies import receipt
 from issue.revisions import edit, issue_view
+from joint.book import (JointBook, accept_joint_actual, create_joint_issue,
+                        find_joint_issue, get_joint_issue)
 from join.archive import ARCHIVE_SCHEMA, archive
 from join.assembly import assemble
 from join.intake import ACTUAL_SCHEMA, receive_actual
 from lesson.closeout import close_session
+from lesson.desks import lesson_desks
 from lesson.sessions import SessionStore
 from lesson.windows import bind_proof, get_window
 from paper_core import (Database, Problem, data_block, fields, json_input, loopback_origin,
@@ -24,6 +27,7 @@ class Classroom:
         self.proofs = ProofStore(self.db)
         self.sessions = SessionStore(self.db)
         self.issue = IssueBook(self.db, self.proofs)
+        self.joints = JointBook(self.db)
         self.db.install(ACTUAL_SCHEMA + ARCHIVE_SCHEMA)
 
     def origin(self, desk):
@@ -66,9 +70,48 @@ class Classroom:
 
     def resend(self, data):
         fields(data, ('id',))
+        issue_id = text(data['id'], '发行号')
         with self.db.transaction() as connection:
-            grant = read_grant(connection, text(data['id'], '领页出处'))
+            joint = find_joint_issue(connection, issue_id)
+        if joint is not None:
+            return self.deliver_joint(joint)
+        with self.db.transaction() as connection:
+            grant = read_grant(connection, issue_id)
         return {'grant': grant.data(), 'delivery': [deliver_grant(self.origin(grant.desk), grant)]}
+
+    def deliver_joint(self, joint):
+        with self.db.transaction() as connection:
+            desks = lesson_desks(connection, joint.session)
+        delivery = []
+        for side in ('left', 'right'):
+            desk = desks[side]
+            origin = self.origin(desk)
+            peer_side = 'right' if side == 'left' else 'left'
+            peer_desk = desks[peer_side]
+            payload = {
+                'issue': joint.data(),
+                'desk': desk,
+                'side': side,
+                'peer': {'desk': peer_desk, 'side': peer_side,
+                         'origin': self.origin(peer_desk)},
+            }
+            item = {'desk': desk, 'side': side}
+            try:
+                acknowledgement = remote_json(origin, '/joint_delivery', payload)
+            except Problem as exc:
+                delivery.append({**item, 'status': 'rejected', 'error': exc.code})
+                continue
+            except OSError:
+                delivery.append({**item, 'status': 'unknown'})
+                continue
+            if acknowledgement != {'joint_id': joint.id}:
+                delivery.append({**item, 'status': 'unknown'})
+                continue
+            delivery.append({
+                **item, 'status': 'delivered',
+                'page': origin + url('/cut_page', session=joint.session, window=joint.window),
+            })
+        return {'id': joint.id, 'pairs': joint.pairs, 'delivery': delivery}
 
     def collect(self, data):
         fields(data, ('session', 'window', 'desk', 'id'))
@@ -81,7 +124,16 @@ class Classroom:
             raise Problem(503, 'receipt_unavailable', '桌端回报暂不可查，发行资格保持原状') from exc
         require(isinstance(document, dict) and document.get('id') == receipt_id,
                 409, 'receipt_identity', '桌端返回的回报号不符')
+        joint_document = (isinstance(document, dict)
+                          and 'decision_id' in document and 'issue_id' in document)
         with self.db.transaction(write=True) as connection:
+            joint = get_joint_issue(connection, session, name)
+            if joint_document:
+                require(joint is not None, 409, 'wrong_joint_receipt_scope',
+                        '该实裁单属于联裁，但指定拼窗没有对应联裁发行')
+                receipt_document = accept_joint_actual(
+                    connection, joint, desk, document).data()
+                return {'receipt': receipt_document}
             reply = receipt(self.issue, connection, session, name, desk, document)
             if reply.kind == 'actual':
                 receive_actual(connection, reply)
@@ -121,11 +173,21 @@ class Classroom:
             if path == '/bind':
                 fields(data, ('session', 'window', 'proof'))
                 return bind_proof(connection, self.proofs, *scope(data), text(data['proof'], '冻结稿号')).data()
+            if path == '/joint_issue':
+                fields(data, ('session', 'window', 'pairs'))
+                session, name = scope(data)
+                window, proof = self.issue.context(connection, session, name)
+                require(not window.closed, 409, 'lesson_closed', '本课已结课')
+                require(self.issue.read_issue(connection, session, name) is None,
+                        409, 'ordinary_issue_exists', '该窗已有普通发行版，不能再办联裁预发')
+                return create_joint_issue(connection, window, proof, data['pairs']).data()
             if path in ('/initialize_issue', '/edit'):
                 fields(data, ('session', 'window', 'candidates'))
                 key = scope(data)
                 if path == '/edit':
                     return edit(self.issue, connection, *key, data['candidates'])
+                require(get_joint_issue(connection, *key) is None,
+                        409, 'joint_issue_exists', '联裁窗只供选对，不能登记普通发行或领取普通裁切许可')
                 plan = self.issue.initialize_issue(connection, *key, data['candidates'])
                 return self.issue_view(connection, *key, plan)
             if path == '/assemble':
@@ -161,11 +223,13 @@ def _home():
         _panel('查课次和桌端入口', '/session', ('session',), 'get'),
     ]
     work = [
+        _panel('联裁预发两对（已绑稿且无普通发行版）', '/joint_issue', key,
+               example='{"pairs":[["A1","B1"],["A2","B2"]]}'),
         _panel('登记首版', '/initialize_issue', key, example=candidates),
         _panel('改版候选', '/edit', key, example=candidates),
         _panel('查发行资格', '/issue', key, 'get'),
         _panel('按桌领页', '/issue_page', (*key, 'desk', 'revision')),
-        _panel('按出处补投领页', '/deliver', ('id',)),
+        _panel('按出处或联裁发行号补投/投递两桌', '/deliver', ('id',)),
         _panel('取桌端正式回报', '/receipt', (*key, 'desk', 'id')),
     ]
     finish = [

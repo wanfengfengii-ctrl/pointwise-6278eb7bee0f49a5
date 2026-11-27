@@ -37,10 +37,11 @@ def run(lab):
 
 
 def main():
+    output = {}
     try:
         lab = Lab()
         try:
-            result = run(lab.start())
+            output.update(run(lab.start()))
         finally:
             lab.stop()
     except AssertionError as exc:
@@ -49,7 +50,16 @@ def main():
     except (OSError, HTTPException, sqlite3.Error, RuntimeError) as exc:
         print(f'演示环境或运行失败：{exc}', file=sys.stderr)
         return 2
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    try:
+        from tests.joint_demo import run_joint
+        output['joint'] = run_joint()
+    except AssertionError as exc:
+        print(f'联裁业务检查失败：{exc}', file=sys.stderr)
+        return 1
+    except (OSError, HTTPException, sqlite3.Error, RuntimeError) as exc:
+        print(f'联裁演示环境或运行失败：{exc}', file=sys.stderr)
+        return 2
+    print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0
 
 

@@ -22,14 +22,27 @@ class AssemblyRecord:
     pair: list
     left: dict
     right: dict
+    decision_id: str | None = None
 
     def data(self):
-        return asdict(self)
+        result = asdict(self)
+        # 普通留样没有决定号；省略该键以保持原接口文档形状不变。
+        if self.decision_id is None:
+            result.pop('decision_id')
+        return result
 
 
 def seal_assembly(connection, window, actuals, pair):
     record = AssemblyRecord('fit-' + uuid4().hex, window.session, window.window, window.proof,
                             list(pair), actuals.left.data(), actuals.right.data())
+    connection.execute('INSERT INTO assemblies VALUES (?, ?, ?, ?)',
+                       (record.id, record.session, record.window, dump(record.data())))
+    return record
+
+
+def seal_joint_assembly(connection, window, decision_id, pair, left, right):
+    record = AssemblyRecord('fit-' + uuid4().hex, window.session, window.window, window.proof,
+                            list(pair), left.data(), right.data(), decision_id)
     connection.execute('INSERT INTO assemblies VALUES (?, ?, ?, ?)',
                        (record.id, record.session, record.window, dump(record.data())))
     return record

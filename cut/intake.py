@@ -43,6 +43,15 @@ class DeskStore:
         grant = read_grant_delivery(document)
         require((grant.desk, grant.side) == (self.desk, self.side), 409, 'wrong_desk', '这份领页属于另一桌')
         with self.db.transaction(write=True) as connection:
+            joint = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'joint_issues'"
+            ).fetchone()
+            if joint is not None:
+                joint_case = connection.execute(
+                    'SELECT 1 FROM joint_issues WHERE session = ? AND window = ?',
+                    (grant.session, grant.window)).fetchone()
+                require(joint_case is None, 409, 'joint_issue_exists',
+                        '联裁窗只供选对，不能领取普通裁切许可')
             key = (grant.session, grant.window)
             case = connection.execute('SELECT proof FROM local_cases WHERE session = ? AND window = ?', key).fetchone()
             if case is None:
