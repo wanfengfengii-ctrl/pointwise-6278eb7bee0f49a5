@@ -1,0 +1,10 @@
+{
+  "open": {"session": "joint-class", "windows": ["w1", "w2"], "desks": {"left": "left", "right": "right"}},
+  "proof": {
+    "pattern": "双选拼窗",
+    "left": [{"label": "A1", "mm": 12}, {"label": "A2", "mm": 12}],
+    "right": [{"label": "B1", "mm": 6}, {"label": "B2", "mm": 18}],
+    "pairs": [["A1", "B1"], ["A2", "B2"]]
+  },
+  "joint_issue": {"session": "joint-class", "window": "w1", "pairs": [["A1", "B1"], ["A2", "B2"]]}
+}
